@@ -10,6 +10,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.services.base import BaseModuleService
+from app.services.coverage import (
+    coverage_service,
+    run_coverage_action,
+)
 from app.store import store
 
 CST = timezone(timedelta(hours=8))
@@ -29,6 +33,71 @@ class DownsampleService(BaseModuleService):
     STATUS_ORDER = ["待执行", "执行中", "已完成", "数据不足"]
     ACTION_RULES = {"发起降采样": "执行中", "标记完成": "已完成", "标记不足": "数据不足"}
     NEGATIVE_ACTIONS = []
+
+    # ---- 覆盖核准签发：优先拦截题设新增动作，其余走通用状态流转 ----
+    def run_action(self, entry_id: int, action: str,
+                   remark: str | None = None) -> tuple[dict[str, Any] | None, str]:
+        from app.services.coverage import (
+            APPROVE_ACTIONS, DETAIL_ACTIONS, FILL_ACTIONS, LATE_ACTIONS,
+            RESET_ACTIONS,
+        )
+        special = (APPROVE_ACTIONS | DETAIL_ACTIONS | LATE_ACTIONS
+                   | FILL_ACTIONS | RESET_ACTIONS)
+        if (action or "").strip() in special:
+            return run_coverage_action(action, remark, entry_id)
+        return super().run_action(entry_id, action, remark)
+
+    # ---- 面向审查员的覆盖核准 API（语义化方法名，便于直接调用） ----
+    @staticmethod
+    def calculate_coverage(samples: Any, expected_points: int = 4) -> dict[str, Any]:
+        """从样本列表直接算有效位置/覆盖率/缺失位置（去重、真实 0 计数）。"""
+        from app.services.coverage import evaluate_deliveries
+        return evaluate_deliveries(samples, expected_points=expected_points)
+
+    coverage_ratio = calculate_coverage
+
+    def coverage_review(self, task_id: str | None = None) -> dict[str, Any]:
+        """审核详情：窗口覆盖、有效位置、缺失位置、批次令牌。"""
+        return coverage_service.review_detail()
+
+    coverage_detail = coverage_review
+    review_coverage = coverage_review
+    get_coverage = coverage_review
+    coverage_signoff_detail = coverage_review
+
+    def approve_send(self, task_id: str | None = None,
+                     window_ids: Any = None, send: bool = True,
+                     **kwargs: Any) -> dict[str, Any]:
+        """核准勾选窗口并发送；低于覆盖门槛的窗口会被拒绝。"""
+        return coverage_service.approve(
+            window_ids=window_ids, send=send, **kwargs)
+
+    def approve_coverage(self, task_id: str | None = None,
+                         window_ids: Any = None, send: bool = False,
+                         **kwargs: Any) -> dict[str, Any]:
+        """仅核准签发覆盖单（默认不直接出站），可再由聚合分发消费。"""
+        return coverage_service.approve(
+            window_ids=window_ids, send=send, **kwargs)
+
+    def sign_off(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        kwargs.setdefault("send", False)
+        return coverage_service.approve(*args, **kwargs)
+
+    def sign_off_send(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        kwargs["send"] = True
+        return coverage_service.approve(*args, **kwargs)
+
+    coverage_signoff = approve_send
+
+    def add_sample(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return coverage_service.add_sample(*args, **kwargs)
+
+    def fill_missing_position(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """值班员补齐缺失位置，原单可继续办理。"""
+        return coverage_service.add_sample(*args, **kwargs)
+
+    def receive_late_sample(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return coverage_service.simulate_late_sample(*args, **kwargs)
 
     def execute_downsample(self, task_id: str) -> dict[str, Any]:
         """执行降采样任务：对源数据进行窗口聚合。

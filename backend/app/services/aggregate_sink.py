@@ -8,6 +8,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.services.base import BaseModuleService
+from app.services.coverage import (
+    coverage_service,
+    run_coverage_action,
+)
 from app.store import store
 
 CST = timezone(timedelta(hours=8))
@@ -30,6 +34,38 @@ class AggregateSinkService(BaseModuleService):
     STATUS_ORDER = ["待执行", "执行中", "已完成", "已延迟"]
     ACTION_RULES = {"发起聚合": "执行中", "标记完成": "已完成", "标记延迟": "已延迟"}
     NEGATIVE_ACTIONS = []
+
+    # ---- 消费覆盖签发单：题设新增动作优先拦截 ----
+    def run_action(self, entry_id: int, action: str,
+                   remark: str | None = None) -> tuple[dict[str, Any] | None, str]:
+        from app.services.coverage import (
+            APPROVE_ACTIONS, DETAIL_ACTIONS, PACKAGE_ACTIONS, RESET_ACTIONS,
+        )
+        special = APPROVE_ACTIONS | DETAIL_ACTIONS | PACKAGE_ACTIONS | RESET_ACTIONS
+        if (action or "").strip() in special:
+            return run_coverage_action(action, remark, entry_id)
+        return super().run_action(entry_id, action, remark)
+
+    def consume_coverage_ticket(self, ticket_id: Any = None,
+                                issuance_id: Any = None, **kwargs: Any) -> dict[str, Any]:
+        """聚合分发消费覆盖签发单，决定本轮出站的有效窗口与参与样本。"""
+        return coverage_service.dispatch(
+            ticket_ref=ticket_id, issuance_id=issuance_id, **kwargs)
+
+    consume_ticket = consume_coverage_ticket
+    dispatch_coverage_ticket = consume_coverage_ticket
+
+    def package_dispatch(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return coverage_service.dispatch(*args, **kwargs)
+
+    package_coverage = package_dispatch
+    dispatch_by_signoff = package_dispatch
+
+    def list_dispatches(self) -> dict[str, Any]:
+        return coverage_service.list_dispatches()
+
+    def verify_batch(self, dispatch_ref: Any) -> dict[str, Any]:
+        return coverage_service.verify_batch(dispatch_ref)
 
     def start_aggregation(self, task_id: str) -> dict[str, Any]:
         """启动聚合分发任务：校验窗口参数并启动执行。

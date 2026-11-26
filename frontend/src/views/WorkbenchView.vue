@@ -6,6 +6,14 @@
         <p class="page-desc">{{ meta.desc }}</p>
       </div>
       <div class="page-actions">
+        <RouterLink
+          v-if="supportsCoverage"
+          class="btn"
+          to="/coverage"
+          data-testid="open-coverage-review"
+        >
+          覆盖核准 / 审核详情
+        </RouterLink>
         <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">
           登记{{ meta.entity }}
         </button>
@@ -14,6 +22,8 @@
         </button>
       </div>
     </header>
+
+    <CoverageReviewPanel v-if="supportsCoverage" />
 
     <div class="stat-row">
       <article v-for="item in stats" :key="item.label" class="stat-card">
@@ -88,6 +98,9 @@
 
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
+      <span v-if="actionMessage" class="success-text" role="status" data-testid="action-message">
+        {{ actionMessage }}
+      </span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
     </footer>
   </section>
@@ -95,7 +108,10 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 
+import CoverageReviewPanel from '@/components/CoverageReviewPanel.vue'
+import { bumpCoverage } from '@/api/coverage'
 import {
   createEntry,
   downloadEntries,
@@ -106,10 +122,16 @@ import {
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
+const router = useRouter()
 const meta = moduleMeta(props.moduleKey)
+// 覆盖核准签发链路挂在降采样与聚合分发两个模块上。
+const supportsCoverage = computed(
+  () => meta.key === 'downsample' || meta.key === 'aggregate_sink',
+)
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
+const actionMessage = ref('')
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
@@ -167,9 +189,18 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  actionMessage.value = ''
+  // 审核详情是页面导航动作：进入覆盖核准审核详情页（同一张签发单）。
+  if (action === '审核详情') {
+    await router.push('/coverage')
+    return
+  }
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
+    // 任何行内覆盖动作后，联动刷新页面上方的审核面板。
+    if (supportsCoverage.value) bumpCoverage()
     if (!result.ok) throw new Error(result.message)
+    actionMessage.value = result.message || `已执行动作：${action}`
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
